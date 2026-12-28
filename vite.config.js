@@ -6,17 +6,15 @@ export default defineConfig({
   server: {
     host: '0.0.0.0',
     proxy: {
-      '/api': 'http://127.0.0.1:5174',
-    },
-    preview: {
-      host: '0.0.0.0',
-      proxy: {
-        '/api': 'http://127.0.0.1:5174',
-      },
+      '/api': `http://127.0.0.1:${process.env.API_PORT || 5174}`,
     },
     fs: {
       strict: false,
     },
+  },
+  preview: {
+    host:'0.0.0.0',
+    proxy:{'/api':`http://127.0.0.1:${process.env.API_PORT || 5174}`},
   },
   build: {
     rollupOptions: {

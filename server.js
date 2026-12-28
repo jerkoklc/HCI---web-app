@@ -4,6 +4,8 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
+import { setMap, WIDGET_ORDER } from './src/study.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = path.resolve(process.env.DAYPLANNER_DATA_DIR || path.join(ROOT, 'data'));
@@ -12,12 +14,12 @@ const VARIANTS = ['F', 'C', 'A'];
 const TASK_FIELDS = [
   'pid','place','order','position','sucelje','set','slozenost','start','kraj',
   'vrijeme_s','klikovi','pogreske','uspjeh','isteklo','odgovor','tocan_odgovor',
-  'widgeti','valjano','napomena',
+  'widgeti','valjano','napomena','protokol','koristenje','stvarno_trajanje_s',
 ];
 const SUS_FIELDS = [
   'participant','variant','set','position','place',
   ...Array.from({ length: 10 }, (_, index) => `q${index + 1}`),
-  'susScore','completedAt',
+  'susScore','completedAt','protokol',
 ];
 const EVENT_FIELDS = [
   'event_id','pid','sucelje','faza','zadatak','vrijeme_ms','akcija','element','pogreska','at',
@@ -38,6 +40,8 @@ const WIDE_FIELDS = [
   ...VARIANTS.map(variant => `rang_${variant}`),
   ...VARIANTS.flatMap(variant => [`set_${variant}`,`widgeti_${variant}`]),
   'lnt_poz1','lnt_poz2','lnt_poz3','komentar','valjano',
+  ...VARIANTS.flatMap(variant => ['J','S'].flatMap(complexity => [`isteklo_${variant}_${complexity}`,`valjano_${variant}_${complexity}`])),
+  ...VARIANTS.map(variant => `protokol_${variant}`),
 ];
 const UI_SUMMARY_FIELDS = [
   'pid','sucelje',
@@ -82,7 +86,7 @@ function encodeCsv(fields, rows) {
     .join('\r\n') + '\r\n';
 }
 
-function decodeCsv(text) {
+export function decodeCsv(text) {
   const rows = [];
   let row = [];
   let field = '';
@@ -137,7 +141,15 @@ async function writeRows(dataDir, filename, fields, rows) {
   await mkdir(path.dirname(destination), { recursive: true });
   const temporary = `${destination}.${randomUUID()}.tmp`;
   await writeFile(temporary, encodeCsv(fields, rows), 'utf8');
-  await rename(temporary, destination);
+  // Windows may briefly lock CSVs during indexing or antivirus scans.
+  // Retry the atomic replacement; never delete the original as a fallback.
+  for(let attempt=0;;attempt++) {
+    try {await rename(temporary,destination);break;}
+    catch(error) {
+      if(attempt>=5 || !['EPERM','EACCES','EBUSY'].includes(error.code)) throw error;
+      await delay(50 * 2 ** attempt);
+    }
+  }
 }
 
 function validPid(value) {
@@ -184,14 +196,17 @@ function wideParticipantRow(pid, assignment, participant, tasks, sus, ranking) {
       values[`klik_${variant}_${complexity}`] = task?.klikovi ?? '';
       values[`pog_${variant}_${complexity}`] = task?.pogreske ?? '';
       values[`usp_${variant}_${complexity}`] = task?.uspjeh ?? '';
+      values[`isteklo_${variant}_${complexity}`] = task?.isteklo ?? '';
+      values[`valjano_${variant}_${complexity}`] = task?.valjano ?? '';
     }
     const susRow = sus.find(row => row.participant === pid && row.variant === variant);
     values[`sus_${variant}`] = susRow?.susScore ?? '';
     const positionIndex = assignment.order.split('').indexOf(variant);
     const rank = ranking.rank ? ranking.rank.split(',') : [];
-    values[`rang_${variant}`] = rank[positionIndex] ?? '';
+    values[`rang_${variant}`] = rank.includes(String(positionIndex+1)) ? rank.indexOf(String(positionIndex+1))+1 : '';
     values[`set_${variant}`] = variantTasks[0]?.set ?? '';
     values[`widgeti_${variant}`] = variantTasks[0]?.widgeti ?? '';
+    values[`protokol_${variant}`] = variantTasks[0]?.protokol ?? '';
   }
   for (let position = 1; position <= 3; position += 1) {
     const variant = assignment.order[position - 1];
@@ -323,6 +338,16 @@ function validateTask(value) {
       throw Object.assign(new Error(`Nevaljana vrijednost za ${field}.`), { status:400 });
     }
   }
+  if(row.protokol==='2') {
+    const widgets=String(row.widgeti).split('+');
+    if(widgets.length!==2 || new Set(widgets).size!==2 || widgets.some(w=>!WIDGET_ORDER.includes(w))
+      || ['klikovi','pogreske'].some(key=>!Number.isInteger(Number(row[key])) || Number(row[key])<0)
+      || ![0,1].includes(Number(row.uspjeh)) || ![0,1].includes(Number(row.isteklo))
+      || Number(row.vrijeme_s)<0 || Number(row.vrijeme_s)>(row.slozenost==='J'?30:180)
+      || (Number(row.uspjeh)===1 && Number(row.isteklo)===1)) {
+      throw Object.assign(new Error('Mjerenje ili odabir widgeta nije valjan.'),{status:400});
+    }
+  }
   return row;
 }
 
@@ -367,6 +392,22 @@ export function createApiServer({ dataDir = DATA_DIR } = {}) {
     return result;
   };
 
+  async function checkContext(row,isSus=false) {
+    if(row.protokol!=='2') return; // Legacy imports retain their original format.
+    const pid=isSus?row.participant:row.pid, variant=isSus?row.variant:row.sucelje;
+    const assignment=(await readRows(dataDir,'dodjele.csv')).find(a=>a.pid===pid);
+    if(!assignment || Number(row.place)!==Number(assignment.place)
+      || Number(row.position)!==assignment.order.indexOf(variant)+1
+      || Number(row.set)!==setMap[assignment.method]?.[variant]) {
+      throw Object.assign(new Error('Rezultat ne odgovara dodijeljenom eksperimentalnom uvjetu.'),{status:400});
+    }
+    if(isSus) {
+      const tasks=await readRows(dataDir,'zadaci_long.csv');
+      if(!['J','S'].every(kind=>tasks.some(t=>t.pid===pid && t.sucelje===variant && t.slozenost===kind)))
+        throw Object.assign(new Error('Prije SUS upitnika spremite oba zadatka.'),{status:409});
+    }
+  }
+
   async function handle(request, response) {
     const url = new URL(request.url, 'http://localhost');
     if (!url.pathname.startsWith('/api/')) {
@@ -390,12 +431,13 @@ export function createApiServer({ dataDir = DATA_DIR } = {}) {
       if (request.method === 'GET' && url.pathname === '/api/study') {
         const pid = url.searchParams.get('pid');
         if (!validPid(pid)) throw Object.assign(new Error('Šifra ispitanika nije valjana.'), { status:400 });
-        const [assignments,participants,tasks,sus,rankings] = await Promise.all([
+        const [assignments,participants,tasks,sus,rankings,events] = await Promise.all([
           readRows(dataDir,'dodjele.csv'),
           readRows(dataDir,'sudionici.csv'),
           readRows(dataDir,'zadaci_long.csv'),
           readRows(dataDir,'sus_odgovori.csv'),
           readRows(dataDir,'rangiranja.csv'),
+          readRows(dataDir,'dogadaji.csv'),
         ]);
         const assignment = assignments.find(row => row.pid === pid);
         if (!assignment) { sendJson(response,404,{ error:'Dodjela za ispitanika nije pronađena.' }); return; }
@@ -405,6 +447,7 @@ export function createApiServer({ dataDir = DATA_DIR } = {}) {
           tasks:tasks.filter(row => row.pid === pid),
           sus:sus.filter(row => row.participant === pid),
           ranking:rankings.find(row => row.pid === pid) ?? null,
+          events:events.filter(row => row.pid === pid && ['widget_odabir','start','kraj','isteklo','prekid'].includes(row.akcija)),
         });
         return;
       }
@@ -445,6 +488,7 @@ export function createApiServer({ dataDir = DATA_DIR } = {}) {
       if (request.method === 'POST' && url.pathname === '/api/tasks') {
         const row = validateTask(await readBody(request));
         await serializeWrite(async () => {
+          await checkContext(row);
           const rows = await readRows(dataDir,'zadaci_long.csv');
           const existing = rows.find(item => item.pid === row.pid && item.sucelje === row.sucelje && item.slozenost === row.slozenost);
           if (existing && !sameValues(existing,row,TASK_FIELDS)) {
@@ -459,6 +503,7 @@ export function createApiServer({ dataDir = DATA_DIR } = {}) {
       if (request.method === 'POST' && url.pathname === '/api/sus') {
         const row = validateSus(await readBody(request));
         await serializeWrite(async () => {
+          await checkContext(row,true);
           const rows = await readRows(dataDir,'sus_odgovori.csv');
           const existing = rows.find(item => item.participant === row.participant && item.variant === row.variant);
           if (existing && !sameValues(existing,row,SUS_FIELDS)) {
@@ -513,7 +558,7 @@ export function createApiServer({ dataDir = DATA_DIR } = {}) {
       }
       if (request.method === 'POST' && url.pathname === '/api/rankings') {
         const body = await readBody(request);
-        if (!validPid(body.pid) || !Array.isArray(body.rank) || body.rank.length !== 3) {
+        if (!validPid(body.pid) || !Array.isArray(body.rank) || body.rank.length !== 3 || new Set(body.rank.map(String)).size!==3 || body.rank.some(value=>!['1','2','3'].includes(String(value)))) {
           throw Object.assign(new Error('Rangiranje nije valjano.'), { status:400 });
         }
         const ranking = {
@@ -526,6 +571,9 @@ export function createApiServer({ dataDir = DATA_DIR } = {}) {
         };
         await serializeWrite(async () => {
           const rows = await readRows(dataDir,'rangiranja.csv');
+          const tasks=await readRows(dataDir,'zadaci_long.csv'), sus=await readRows(dataDir,'sus_odgovori.csv');
+          if(!VARIANTS.every(ui=>['J','S'].every(kind=>tasks.some(t=>t.pid===body.pid&&t.sucelje===ui&&t.slozenost===kind)) && sus.some(s=>s.participant===body.pid&&s.variant===ui)))
+            throw Object.assign(new Error('Za rangiranje je potrebno svih šest mjerenja i tri SUS upitnika.'),{status:409});
           const existingRanking = rows.find(row => row.pid === body.pid);
           if (existingRanking && !sameValues(existingRanking,ranking,['pid','place','rank','comment','valid'])) {
             throw Object.assign(new Error('Završno rangiranje već postoji i nije prepisano.'), { status:409 });
@@ -537,7 +585,7 @@ export function createApiServer({ dataDir = DATA_DIR } = {}) {
           const rankByVariant = {};
           if (assignment) {
             const order = assignment.order.split('');
-            body.rank.forEach((value,index) => { rankByVariant[order[index]] = String(value); });
+            body.rank.forEach((value,index) => { rankByVariant[order[Number(value)-1]] = String(index+1); });
           }
           const updatedParticipant = {
             ...participant,
@@ -632,7 +680,7 @@ export function createApiServer({ dataDir = DATA_DIR } = {}) {
             const assignment = nextAssignments.find(row => row.pid === ranking.pid);
             const order = assignment?.order?.split('') ?? [];
             const rank = ranking.rank ? ranking.rank.split(',') : [];
-            const rankByVariant = Object.fromEntries(order.map((variant,index) => [variant,rank[index] ?? '']));
+            const rankByVariant = Object.fromEntries(order.map((variant,index) => [variant,rank.includes(String(index+1)) ? rank.indexOf(String(index+1))+1 : '']));
             nextParticipants = upsert(nextParticipants,{
               ...existing,
               rank_F:rankByVariant.F ?? '',

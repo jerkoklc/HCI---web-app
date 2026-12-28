@@ -32,3 +32,32 @@ The **Voditeljski izvoz podataka** screen contains links to the server's CSV fil
 The study files update as records arrive; partial participants remain partial rather than being fabricated. Back up the entire `data/` directory after data collection. The separate `PROBNO_sudionici_wide_12.csv` download contains fabricated data and must not be combined with study data. The local reset option clears browser data only and does not erase server CSV files.
 
 The SUS questionnaire is a separate page and is completed once after each interface. Each participant should therefore have three SUS response rows.
+
+## Nadogradnja protokola i sučelja (verzija 2)
+
+Detalji mjerenja, adaptacije, novih CSV stupaca i ograničenja opisani su u
+[metodološkom protokolu](docs/PROTOKOL.md). Rezultati provjera i popis koraka prije
+pilot-testiranja nalaze se u [bilješkama provjere](docs/PROVJERA.md).
+
+Pokrenite automatizirane provjere s `npm test`, a produkcijski build s `npm run build`.
+Testovi koriste zasebne privremene direktorije, ne stvarni `data/`.
+
+Za odvojeni probni rad u PowerShellu:
+
+```powershell
+$env:DAYPLANNER_DATA_DIR = Join-Path $PWD 'data/pilot-ui-check'
+$env:API_PORT = '5181'
+npm run dev -- --port 5180 --strictPort
+```
+
+Otvorite `http://localhost:5180`. Drugi port odvaja i podatke preglednika od glavne
+sesije na portu 5173. Probne zapise iz `data/pilot-ui-check` ne uključujte u analizu.
+Za stvarno istraživanje koristite novi terminal bez tih varijabli i `npm run dev`.
+Poslužiteljski CSV izvoz je glavni izvor podataka; lokalni izvoz služi kao pomoćna
+kopija podataka dostupnih tom pregledniku. Nakon dovršetka pričekajte da nestane
+upozorenje o sinkronizaciji i provjerite poslužiteljski izvoz.
+
+Postojeći CSV zapisi ostaju sačuvani. Novi zapisi imaju `protokol=2`; stari imaju
+prazno polje. Nedovršene sesije starog protokola treba nastaviti izvornom verzijom
+aplikacije. Novi protokol ne nastavlja njihova mjerenja kako ne bi pomiješao
+različite početne uvjete i definicije pogrešaka.

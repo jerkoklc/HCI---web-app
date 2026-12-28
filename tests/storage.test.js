@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { after, test } from 'node:test';
-import { createApiServer, initializeStorage } from '../server.js';
+import { test } from 'node:test';
+import { createApiServer, initializeStorage, decodeCsv } from '../server.js';
+import { setMap } from '../src/study.js';
 
 test('CSV API saves idempotent study records and exports participant files', async t => {
   const dataDir = await mkdtemp(path.join(tmpdir(),'day-planner-test-'));
@@ -128,4 +129,80 @@ test('CSV API saves idempotent study records and exports participant files', asy
   await initializeStorage(dataDir);
   const retainedTasks = await readFile(path.join(dataDir,'zadaci_long.csv'),'utf8');
   assert.equal(retainedTasks.trim().split('\n').length,2);
+});
+
+test('12 participants preserve counterbalancing, 72 measurements, 36 SUS rows and inverse ranks',async t=>{
+  const dataDir=await mkdtemp(path.join(tmpdir(),'day-planner-protocol-'));
+  await initializeStorage(dataDir);
+  const server=createApiServer({dataDir});
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(async()=>{await new Promise(resolve=>server.close(resolve));await rm(dataDir,{recursive:true,force:true});});
+  const base=`http://127.0.0.1:${server.address().port}`;
+  async function post(endpoint,payload,status=200){
+    const response=await fetch(base+endpoint,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)});
+    const body=await response.json();
+    assert.equal(response.status,status,body.error);
+    return body;
+  }
+  const allocations=[];
+  let firstTask;
+  for(let n=1;n<=12;n++){
+    const pid=`P${String(n).padStart(2,'0')}`;
+    const assignment=await post('/api/assignment',{pid});
+    allocations.push(assignment);
+    if(n===1) await post('/api/rankings',{pid,rank:['2','3','1'],valid:true},409);
+    for(let i=0;i<3;i++){
+      const ui=assignment.order[i], set=setMap[assignment.method][ui];
+      const sus={participant:pid,variant:ui,set,position:i+1,place:assignment.place,answers:[5,1,5,1,5,1,5,1,5,1],completedAt:'2027-01-11T09:05:00Z',protokol:'2'};
+      if(n===1 && i===0) await post('/api/sus',sus,409);
+      for(const kind of ['J','S']){
+        const timeout=n===1&&i===0&&kind==='J';
+        const row={pid,place:assignment.place,order:assignment.order.join(''),position:i+1,sucelje:ui,set,slozenost:kind,
+          start:'2027-01-11T09:00:00Z',kraj:'2027-01-11T09:00:30Z',vrijeme_s:timeout?30:8,klikovi:3,pogreske:0,
+          uspjeh:timeout?0:1,isteklo:timeout?1:0,widgeti:'calendar+statistics',valjano:1,napomena:timeout?'timeout':'',
+          protokol:'2',koristenje:'{"calendar":3,"priority":3,"deadlines":1,"statistics":1}',stvarno_trajanje_s:timeout?30.09:8};
+        if(n===1&&i===0&&kind==='J'){
+          firstTask=row;
+          await post('/api/tasks',{...row,position:4},400);
+          await post('/api/tasks',{...row,widgeti:'calendar+calendar'},400);
+          await post('/api/tasks',{...row,klikovi:-1},400);
+        }
+        await post('/api/tasks',row);
+      }
+      await post('/api/sus',sus);
+      await post('/api/sus',sus);
+      if(n===1&&i===0) await post('/api/sus',{...sus,set:99},400);
+    }
+    await post('/api/rankings',{pid,place:assignment.place,rank:['2','3','1'],comment:'PROBNO',valid:true});
+  }
+  await post('/api/tasks',firstTask);
+  await post('/api/tasks',{...firstTask,klikovi:4},409);
+  await post('/api/rankings',{pid:'P01',rank:['1','1','2']},400);
+  const counts={};
+  for(const a of allocations) counts[a.order.join('')]=(counts[a.order.join('')]||0)+1;
+  assert.equal(Object.keys(counts).length,6);
+  assert.ok(Object.values(counts).every(n=>n===2));
+  const tasks=decodeCsv(await readFile(path.join(dataDir,'zadaci_long.csv'),'utf8'));
+  const sus=decodeCsv(await readFile(path.join(dataDir,'sus_odgovori.csv'),'utf8'));
+  const wide=decodeCsv(await readFile(path.join(dataDir,'sudionici_wide.csv'),'utf8'));
+  assert.equal(tasks.length,72);
+  assert.equal(sus.length,36);
+  assert.equal(wide.length,12);
+  assert.ok(sus.every(row=>row.susScore==='100'));
+  for(let i=0;i<12;i++){
+    const a=allocations[i], row=wide[i];
+    assert.equal(row[`rang_${a.order[0]}`],'3');
+    assert.equal(row[`rang_${a.order[1]}`],'1');
+    assert.equal(row[`rang_${a.order[2]}`],'2');
+    assert.equal(row[`protokol_${a.order[0]}`],'2');
+  }
+  assert.equal(wide[0][`isteklo_${allocations[0].order[0]}_J`],'1');
+  const event={event_id:'adaptation-test',pid:'P01',sucelje:'A',faza:'adapt',akcija:'widget_odabir',element:'{"widgets":["calendar","priority"],"counts":{"calendar":3},"protocol":"2"}'};
+  await post('/api/events',event);
+  const restored=await(await fetch(base+'/api/study?pid=P01')).json();
+  assert.equal(restored.tasks.length,6);
+  assert.equal(restored.sus.length,3);
+  assert.equal(restored.events[0].event_id,'adaptation-test');
+  await initializeStorage(dataDir);
+  assert.equal(decodeCsv(await readFile(path.join(dataDir,'zadaci_long.csv'),'utf8')).length,72);
 });

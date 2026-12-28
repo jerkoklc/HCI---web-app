@@ -1,34 +1,21 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './styles.css';
+import { SyncQueue } from './sync.js';
 
-const TODAY = '2027-01-11';
+import { TODAY, sets, setMap, makeTasks, PROTOCOL, emptyCounts, selectWidgets, recordUsage, monthCells, completedThisWeek, taskLimit, finalizeMeasurement, isSimpleTarget, complexComplete } from './study.js';
 const STORAGE = 'dayplanner-hci';
 
-const introSteps = [
-  ['Kalendar', 'calendar', 'Otvori Kalendar i klikni na označeni dan'],
-  ['Visoki prioritet', 'priority', 'Otvori Visoki prioritet i označi jedan zadatak'],
-  ['Rokovi', 'deadlines', 'Otvori Rokovi i klikni na jedan zadatak'],
-  ['Kalendar', 'calendar', 'Otvori Kalendar i klikni na označeni dan'],
-  ['Visoki prioritet', 'priority', 'Otvori Visoki prioritet i označi jedan zadatak'],
-  ['Statistika', 'statistics', 'Otvori Statistika i klikni na označenu kartu'],
-  ['Kalendar', 'calendar', 'Otvori Kalendar i klikni na označeni dan'],
-  ['Visoki prioritet', 'priority', 'Otvori Visoki prioritet i označi jedan zadatak'],
-];
-
-const setMap = { M1: { F:1,C:2,A:3 }, M2: { F:2,C:3,A:1 }, M3: { F:3,C:1,A:2 } };
-
-const sets = {
-  1: {
-    A:'Poslati izvještaj', day:'2027-01-15', dayLabel:'petak 15. 1.', B:'Predati seminar', C:'Pripremiti prezentaciju', completed:4,
-  },
-  2: {
-    A:'Platiti račun', day:'2027-01-14', dayLabel:'četvrtak 14. 1.', B:'Prijaviti ispit', C:'Napisati sažetak', completed:5,
-  },
-  3: {
-    A:'Nazvati mentora', day:'2027-01-13', dayLabel:'srijeda 13. 1.', B:'Vratiti knjigu', C:'Ispraviti dokumentaciju', completed:6,
-  },
-};
+function introduction(s) { return [
+  ['calendar', '2027-01-12', 'Pregledajte obveze za 12. siječnja.'],
+  ['priority', 1, 'Označite „'+s.A+'” kao izvršen zadatak.'],
+  ['deadlines', 2, 'Otvorite detalje obveze „'+s.B+'” i pregledajte njezin rok. Zatim zatvorite obrazac.'],
+  ['calendar', s.day, 'Pregledajte obveze za '+s.dayLabel+'.'],
+  ['priority', 9, 'Označite „Vježbati prezentaciju” kao izvršen zadatak.'],
+  ['statistics', 'done', 'U statistici otvorite popis izvršenih zadataka ovog tjedna.'],
+  ['calendar', TODAY, 'Pregledajte obveze za danas, 11. siječnja.'],
+  ['priority', 12, 'Označite „Rezervirati termin” kao izvršen zadatak.'],
+]; }
 
   function Landing({participant,setParticipant,consent,setConsent,begin,resume,reset,openAdmin}) {
     return (
@@ -87,10 +74,10 @@ const sets = {
         .catch(error=>{setFilesError(`CSV datoteke na poslužitelju nisu dostupne. (${error.message})`);});
     },[]);
     const buttons=[
-      ['Izvezi sudionici_wide.csv',exports[0]],
-      ['Izvezi zadaci_long.csv',exports[1]],
-      ['Izvezi sus_odgovori.csv',exports[2]],
-      ['Izvezi dogadaji.csv',exports[3]],
+      ['Lokalna kopija sudionici_wide.csv',exports[0]],
+      ['Lokalna kopija zadaci_long.csv',exports[1]],
+      ['Lokalna kopija sus_odgovori.csv',exports[2]],
+      ['Lokalna kopija dogadaji.csv',exports[3]],
       ['Izvezi backup.json',exports[4]],
     ];
     return <main className="adapt-page"><section className="adapt-card admin-card">
@@ -98,7 +85,7 @@ const sets = {
       <p>Dodijeljena mjesta: {serverParticipantCount ?? participantCount} / 12. Izvezene datoteke sadrže stvarne podatke, osim odvojeno označenog probnog skupa.</p>
       <div className="admin-exports">{buttons.map(([label,action])=><button className="secondary" key={label} onClick={action}>{label}</button>)}</div>
       <h2>CSV datoteke spremljene na poslužitelju</h2>
-      <p>Datoteke se automatski ažuriraju nakon spremanja mjerenja.</p>
+      <p>Za analizu koristite ove poslužiteljske datoteke. Lokalna kopija obuhvaća samo podatke dostupne ovom pregledniku.</p>
       {filesError&&<p role="alert">{filesError}</p>}
       <div className="admin-exports">{serverFiles.map(file=><a className="secondary" key={file.name} href={`/api/download/${file.name.split('/').map(encodeURIComponent).join('/')}`}>{file.name} ({file.rows} zapisa)</a>)}</div>
       <button className="trial-button" onClick={exports[5]}>Preuzmi 12 probnih ispitanika (PROBNO)</button>
@@ -108,8 +95,10 @@ const sets = {
 
   function Warmup({warmStep,setWarmStep,tasks,setTasks,participant,placeInfo,start}) {
     const [name,setName] = useState('');
-    function add() {
-      setTasks(old=>[...old,{id:Date.now(),title:name||'Zagrijna obveza',category:'Posao',priority:'nizak',due:TODAY,done:false}]);
+    function add(event) {
+      event.preventDefault();
+      if(!name.trim()) return;
+      setTasks([{id:Date.now(),title:name.trim(),category:'Posao',priority:'nizak',due:TODAY,done:false}]);
       setWarmStep(2); setName('');
     }
     return (
@@ -126,11 +115,11 @@ const sets = {
             {warmStep===3 && <p>Obrišite zadatak iz prethodnog koraka.</p>}
           </aside>
           <div className="warmup-main">
-            {warmStep===1 && <div className="warmup-add"><input value={name} onChange={e=>setName(e.target.value)} placeholder="Naziv zadatka" /><button onClick={add}>Dodaj</button></div>}
+            {warmStep===1 && <form className="warmup-add" onSubmit={add}><input aria-label="Naziv zadatka za zagrijavanje" value={name} onChange={e=>setName(e.target.value)} placeholder="Naziv zadatka" required /><button>Dodaj</button></form>}
             {tasks.map(task=>task.title.toLowerCase().includes('zagrij') || warmStep>1 ? (
               <div className="task-line" key={task.id}>
-                {warmStep===2 ? <input defaultValue={task.title} onBlur={e=>setTasks(old=>old.map(t=>t.id===task.id?{...t,title:e.target.value}:t))} /> : <strong>{task.title}</strong>}
-                {warmStep===2 && <button onClick={()=>setWarmStep(3)}>Potvrdi naziv</button>}
+                {warmStep===2 ? <input aria-label="Novi naziv zadatka" value={name} placeholder={task.title} onChange={e=>setName(e.target.value)} /> : <strong>{task.title}</strong>}
+                {warmStep===2 && <button className="secondary" disabled={!name.trim() || name.trim()===task.title} onClick={()=>{setTasks(old=>old.map(t=>t.id===task.id?{...t,title:name.trim()}:t));setWarmStep(3);}}>Spremi naziv</button>}
                 {warmStep===3 && <button className="danger" onClick={()=>{setTasks(old=>old.filter(t=>t.id!==task.id));start();}}>Obriši</button>}
               </div>
             ):null)}
@@ -173,12 +162,11 @@ const sets = {
       );
     }
     if (variant==='A') {
-      const order=['calendar','priority','deadlines','statistics'];
-      const sorted=[...order].sort((a,b)=>counts[b]-counts[a]);
+      const sorted=selectWidgets(counts);
       return (
         <main className="adapt-page">
           <section className="adapt-card"><span className="kicker">Početni zaslon</span><h1>Odabrani pregledi za vaš početni zaslon</h1>
-            <div className="adapt-widgets">{sorted.slice(0,2).map(id=><div key={id}><strong>{({calendar:'Kalendar',priority:'Visoki prioritet',deadlines:'Rokovi',statistics:'Statistika'})[id]}</strong><span>{counts[id]} otvaranja</span></div>)}</div>
+            <p>Odabrana su dva najčešće korištena pregleda tijekom upoznavanja. Ponovljene radnje na istoj stavci ne povećavaju broj. Raspored ostaje isti tijekom zadataka.</p><div className="adapt-widgets">{sorted.slice(0,2).map(id=><div key={id}><strong>{({calendar:'Kalendar',priority:'Visoki prioritet',deadlines:'Rokovi',statistics:'Statistika'})[id]}</strong><span>{counts[id]} smislenih radnji</span></div>)}</div>
             <button className="primary" onClick={()=>finish(sorted.slice(0,2))}>Nastavi</button>
           </section>
         </main>
@@ -190,48 +178,43 @@ const sets = {
   function ExperimentLayout(props) {
     const {variant,setView,view,tasks,participant,placeInfo,intro, introStep, markIntroElement,taskKind,taskActive,taskResult,remaining,startTask,toggleTask,openTaskModal,deleteTask,selectedDay,setSelectedDay,widgets=[],complexAnswer,setComplexAnswer,submitComplexAnswer,filter,setFilter,setNo} = props;
     const s = sets[setNo];
+    const locked = !intro && !taskActive;
     const nav=[['dashboard','Dashboard','dashboard'],['tasks','Zadaci','tasks'],['calendar','Kalendar','calendar'],['deadlines','Rokovi','deadlines'],['priority','Visoki prioritet','priority'],['statistics','Statistika','statistics']];
     const instruction = taskKind==='simple'
       ? `Označite zadatak visokog prioriteta "${s?.A}" kao izvršen.`
-      : `1. U kalendaru pronađite obveze za ${s?.dayLabel}.\n2. Obvezu visokog prioriteta "${s?.B}" prebacite na ponedjeljak 18. 1.\n3. Dodajte zadatak "${s?.C}": kategorija Faks, visoki prioritet, rok 18. 1.\n4. Upišite koliko je zadataka izvršeno ovaj tjedan.`;
+      : `1. Pregledajte obveze za ${s?.dayLabel}.\n2. Obvezu visokog prioriteta "${s?.B}" prebacite na ponedjeljak 18. 1.\n3. Dodajte zadatak "${s?.C}": kategorija Faks, visoki prioritet, rok 18. 1.\n4. Upišite koliko je zadataka izvršeno ovaj tjedan.\nOstale podatke ostavite nepromijenjenima. Svi datumi odnose se na 2027.`;
     return (
       <main className="experiment-shell">
-        <aside className="sidebar">
+        <aside className="sidebar" inert={locked}>
           <div className="brand"><span>✓</span><strong>Day<span>Planner</span></strong></div>
-          <nav>{nav.map(([id,label,icon])=><button key={id} className={view===id?'active':''} onClick={()=>setView(id)}><Icon name={icon}/><span>{label}</span></button>)}</nav>
+          <nav>{nav.map(([id,label,icon])=><button key={id} aria-label={label} title={label} className={view===id?'active':''} onClick={()=>setView(id)}><Icon name={icon}/><span>{label}</span></button>)}</nav>
           <div className="variant-label">Sučelje {props.variantIndex+1}</div>
         </aside>
         <section className="workspace">
-          <header className="topbar">
+          <header className="topbar" inert={locked}>
             <div><span>Ponedjeljak, 11. 1. 2027.</span><h1>{view==='dashboard'?'Dashboard':nav.find(n=>n[0]==view)?.[1]}</h1></div>
-            {screenNoForProps(props)!=='intro' && <button className="primary" onClick={()=>openTaskModal()}>+ Novi zadatak</button>}
+            {<button className="primary" onClick={()=>openTaskModal()}>+ Novi zadatak</button>}
           </header>
-          {taskActive && <aside className="task-instruction"><div><span>{taskKind==='simple'?'JEDnostavni zadatak':'SLOŽENI ZADATAK'}</span><strong>{remaining/1000 | 0}s</strong></div><p style={{whiteSpace:'pre-line'}}>{instruction}</p>
-            {taskKind==='complex' && <form onSubmit={submitComplexAnswer}><label>Koliko je zadataka izvršeno ovaj tjedan?<input type="number" value={complexAnswer} onChange={e=>setComplexAnswer(e.target.value)} /></label><button className="primary">Potvrdi odgovor</button></form>}
+          {!intro && <aside className="task-instruction"><div><span>{taskKind==='simple'?'JEDNOSTAVNI ZADATAK':'SLOŽENI ZADATAK'}</span><strong>{taskActive ? `${Math.ceil(remaining/1000)} s` : 'Spremni?'}</strong></div><p style={{whiteSpace:'pre-line'}}>{instruction}</p>
+            {taskKind==='complex' && taskActive && <form onSubmit={submitComplexAnswer}><label>Koliko je zadataka izvršeno ovaj tjedan?<input type="number" value={complexAnswer} onChange={e=>setComplexAnswer(e.target.value)} /></label><button className="primary">Potvrdi odgovor</button></form>}
           </aside>}
-          {intro && <aside className="intro-instruction"><span>UPOZNAVANJE {introStep+1}/8</span><p>{introSteps[ introStep ]?.[2]}</p></aside>}
-          <div className="workspace-content">
-            {view==='dashboard' && <Dashboard tasks={tasks} widgets={widgets} toggleTask={toggleTask} openTaskModal={openTaskModal} setView={setView} intro={intro} introStep={introStep} markIntroElement={markIntroElement} setNo={setNo} variant={variant}/>}
+          {intro && <aside className="intro-instruction"><span>UPOZNAVANJE {introStep+1}/8</span><progress aria-label="Napredak upoznavanja" value={introStep} max="8"/><p>{introduction(s)[introStep]?.[2]}</p><small>Upotrijebite funkcionalnosti aplikacije. Radnje iz ove faze neće se prenijeti u mjerene zadatke.</small></aside>}
+          {locked && <section className="ready-card"><span className="kicker">Priprema zadatka</span><h2>Pročitajte upute prije početka.</h2><p>Radni podaci prikazat će se kada započnete zadatak. Tada počinje i mjerenje.</p><p>Vremensko ograničenje: {taskKind==='simple'?'30 sekundi':'3 minute'}.</p></section>}
+          <div className="workspace-content" hidden={locked} inert={locked}>
+            {view==='dashboard' && <Dashboard tasks={tasks} widgets={widgets} toggleTask={toggleTask} openTaskModal={openTaskModal} setView={setView} intro={intro} introStep={introStep} markIntroElement={markIntroElement} setNo={setNo} variant={variant} selectedDay={selectedDay} setSelectedDay={setSelectedDay}/> }
             {view==='tasks' && <TasksView tasks={tasks} toggleTask={toggleTask} openTaskModal={openTaskModal} deleteTask={deleteTask} filter={filter} setFilter={setFilter}/>}
             {view==='calendar' && <CalendarView tasks={tasks} selectedDay={selectedDay} setSelectedDay={setSelectedDay} openTaskModal={openTaskModal} toggleTask={toggleTask} intro={intro} introStep={introStep} markIntroElement={markIntroElement}/>}
-            {view==='priority' && <PriorityView tasks={tasks} toggleTask={toggleTask} intro={intro} introStep={introStep} markIntroElement={markIntroElement}/>}
+            {view==='priority' && <PriorityView tasks={tasks} openTaskModal={openTaskModal} toggleTask={toggleTask} intro={intro} introStep={introStep} markIntroElement={markIntroElement}/>}
             {view==='deadlines' && <DeadlinesView tasks={tasks} openTaskModal={openTaskModal} intro={intro} introStep={introStep} markIntroElement={markIntroElement}/>}
-            {view==='statistics' && <StatisticsView tasks={tasks} setNo={setNo} intro={intro} introStep={introStep} markIntroElement={markIntroElement}/>}
+            {view==='statistics' && <StatisticsView tasks={tasks} toggleTask={toggleTask} openTaskModal={openTaskModal} setNo={setNo} intro={intro} introStep={introStep} markIntroElement={markIntroElement}/>}
           </div>
         </section>
-        {taskKind && !taskActive && taskResult && !intro && <aside className="start-panel">
-          <button className="primary" onClick={()=>startTask(taskKind)}>Start</button>
-        </aside>}
-        {taskKind && !taskActive && !taskResult && <aside className="start-panel"><button className="primary" onClick={()=>startTask(taskKind)}>Start</button></aside>}
+        {locked && <aside className="start-panel"><p>Pročitajte upute. Aplikacija se otključava početkom mjerenja.</p><button className="primary" onClick={()=>startTask(taskKind)}>Započni zadatak</button></aside>}
       </main>
     );
   }
 
-  function screenNoForProps(props){ return props.intro?'intro':'task'; }
-
-  function introStepsLocalStep(props) { return props.introStep; }
-
-  function Dashboard({tasks,widgets,toggleTask,openTaskModal,setView,intro,introStep,markIntroElement,setNo,variant}) {
+  function Dashboard({tasks,widgets,toggleTask,openTaskModal,setView,intro,introStep,markIntroElement,setNo,variant,selectedDay,setSelectedDay}) {
     const today=tasks.filter(t=>t.due===TODAY);
     const done=today.filter(t=>t.done).length;
     const pct=today.length?Math.round(done/today.length*100):0;
@@ -253,16 +236,15 @@ const sets = {
           </div>
         </section>
         <section className="widget-grid">
-          {widgets.map((id,index)=><Widget key={id} id={id} index={index} tasks={tasks} toggleTask={toggleTask} openTaskModal={openTaskModal} setView={setView} setNo={setNo} variant={variant}/>)}
+          {widgets.map((id,index)=><Widget key={id} id={id} index={index} tasks={tasks} toggleTask={toggleTask} openTaskModal={openTaskModal} setView={setView} setNo={setNo} variant={variant} selectedDay={selectedDay} setSelectedDay={setSelectedDay} markIntroElement={markIntroElement}/>)}
         </section>
-        {intro && introStep===5 && <button className="marked-action" onClick={()=>markIntroElement('statistics')}>Označena karta statistike</button>}
       </div>
     );
   }
 
-  function Widget({id,index,tasks,toggleTask,openTaskModal,setView,setNo,variant}) {
+  function Widget({id,index,tasks,toggleTask,openTaskModal,setView,setNo,variant,selectedDay,setSelectedDay,markIntroElement}) {
     if(id==='calendar') return (
-      <section className="widget"><div className="widget-head"><div><span className="card-kicker">Widget {index+1}</span><h2>Kalendar</h2></div><button onClick={()=>setView('calendar')}>Otvori</button></div><MiniCalendar tasks={tasks}/></section>
+      <section className="widget"><div className="widget-head"><div><span className="card-kicker">Widget {index+1}</span><h2>Kalendar</h2></div><button onClick={()=>setView('calendar')}>Otvori</button></div><MiniCalendar tasks={tasks} selectedDay={selectedDay} setSelectedDay={setSelectedDay} toggleTask={toggleTask} openTaskModal={openTaskModal}/></section>
     );
     if(id==='deadlines') return (
       <section className="widget"><div className="widget-head"><div><span className="card-kicker">Widget {index+1}</span><h2>Rokovi</h2></div><button onClick={()=>setView('deadlines')}>Otvori</button></div>
@@ -274,18 +256,20 @@ const sets = {
         {tasks.filter(t=>t.priority==='visoki'&&!t.done).map(t=><TaskLine key={t.id} task={t} toggleTask={toggleTask} openTaskModal={openTaskModal}/>)}
       </section>
     );
-    const s=sets[setNo];
-    const done=tasks.filter(t=>t.done).length;
-    return <section className="widget"><div className="widget-head"><div><span className="card-kicker">Widget {index+1}</span><h2>Statistika</h2></div><button onClick={()=>setView('statistics')}>Otvori</button></div><div className="stats-widget"><strong>{done}</strong><span>izvršenih zadataka ovaj tjedan</span><b>{tasks.length?Math.round(done/tasks.length*100):0}% napretka</b></div></section>;
+    return <section className="widget"><div className="widget-head"><div><span className="card-kicker">Widget {index+1}</span><h2>Statistika</h2></div><button onClick={()=>setView('statistics')}>Otvori</button></div><StatisticsView tasks={tasks} toggleTask={toggleTask} openTaskModal={openTaskModal} markIntroElement={markIntroElement}/></section>;
   }
 
-  function MiniCalendar({tasks}) {
+  function MiniCalendar({tasks,selectedDay,setSelectedDay,toggleTask,openTaskModal}) {
     const days=['11','12','13','14','15','16','17'];
-    return <div className="week-calendar">{days.map((day,i)=><button key={day} className={i===0?'today':''}><strong>{day}</strong><span>{['P','U','S','Č','P','S','N'][i]}</span>{tasks.filter(t=>t.due===`2027-01-${day}`).length>0&&<i/>}</button>)}</div>;
+    const selected=tasks.filter(t=>t.due===selectedDay);
+    return <><div className="week-calendar">{days.map((day,i)=>{
+      const iso='2027-01-'+day;
+      return <button key={day} aria-label={'Prikaži zadatke '+iso} aria-pressed={selectedDay===iso} onClick={()=>setSelectedDay(iso)} className={selectedDay===iso?'today':''}><strong>{day}</strong><span>{['Pon','Uto','Sri','Čet','Pet','Sub','Ned'][i]}</span>{tasks.some(t=>t.due===iso)&&<i/>}</button>;
+    })}</div><h3 className="agenda-title">Obveze · {selectedDay}</h3>{selected.map(t=><TaskLine key={t.id} task={t} toggleTask={toggleTask} openTaskModal={openTaskModal}/>)}{!selected.length&&<p className="empty">Nema obveza za odabrani datum.</p>}</>;
   }
 
   function TaskLine({task,toggleTask,openTaskModal}) {
-    return <div className={`task-line ${task.done?'done':''}`}><button className="check" onClick={()=>toggleTask(task.id)}>{task.done?'✓':''}</button><button className="task-name" onClick={()=>openTaskModal(task)}><strong>{task.title}</strong><span>{task.category} · {task.due}</span></button><span className={`priority ${task.priority}`}>{task.priority}</span></div>;
+    return <div className={`task-line ${task.done?'done':''}`}><button className="check" aria-label={`${task.done ? 'Označi neizvršenim' : 'Označi izvršenim'}: ${task.title}`} aria-pressed={task.done} onClick={()=>toggleTask(task.id)}>{task.done?'✓':''}</button><button className="task-name" onClick={()=>openTaskModal(task)}><strong>{task.title}</strong><span>{task.category} · {task.due}</span></button><span className={`priority ${task.priority}`}>{task.priority}</span></div>;
   }
 
   function TasksView({tasks,toggleTask,openTaskModal,deleteTask,filter,setFilter}) {
@@ -300,45 +284,54 @@ const sets = {
   }
 
   function CalendarView({tasks,selectedDay,setSelectedDay,openTaskModal,toggleTask,intro,introStep,markIntroElement}) {
-    const monthDays=31;
-    const offsets=[null,null,null,null,null,'1'];
-    const start=[null,null,null,null,null,null];
-    return <section className="calendar-page"><div className="month-head"><button>‹</button><h2>siječanj 2027.</h2><button>›</button></div><div className="calendar-grid">
-      {['P','U','S','Č','P','S','N'].map((day,index)=><span className="weekday" key={`${day}-${index}`}>{day}</span>)}
-      {Array.from({length:31},(_,i)=>i+1).map(day=>{
-        const iso=`2027-01-${String(day).padStart(2,'0')}`;
-        return <button key={day} className={`day ${selectedDay===iso?'selected':''} ${iso===TODAY?'today':''}`} onClick={()=>setSelectedDay(iso)}><strong>{day}</strong>{tasks.filter(t=>t.due===iso).slice(0,2).map(t=><span key={t.id}>{t.title}</span>)}</button>;
-      })}
-    </div><div className="agenda"><h3>Zadaci {selectedDay}</h3>{tasks.filter(t=>t.due===selectedDay).map(t=><TaskLine key={t.id} task={t} toggleTask={toggleTask} openTaskModal={openTaskModal}/>)}</div>
-    {intro && introSteps[introStep]?.[1]==='calendar' && <button className="marked-action" onClick={()=>markIntroElement('calendar')}>Označeni dan</button>}
+    const [month,setMonth]=useState(()=>new Date(selectedDay+'T12:00:00'));
+    const year=month.getFullYear(), m=month.getMonth();
+    const rows=tasks.filter(t=>t.due===selectedDay);
+    return <section className="calendar-page"><div className="month-head"><button aria-label="Prethodni mjesec" onClick={()=>setMonth(new Date(year,m-1,1))}>‹</button><h2>{month.toLocaleDateString('hr-HR',{month:'long',year:'numeric'})}</h2><button aria-label="Sljedeći mjesec" onClick={()=>setMonth(new Date(year,m+1,1))}>›</button></div><div className="calendar-grid">
+      {['Pon','Uto','Sri','Čet','Pet','Sub','Ned'].map(day=><span className="weekday" key={day}>{day}</span>)}
+      {monthCells(year,m).map((iso,i)=>iso ? <button aria-label={'Prikaži zadatke '+iso} aria-pressed={selectedDay===iso} key={iso} className={['day',selectedDay===iso?'selected':'',iso===TODAY?'today':''].join(' ')} onClick={()=>setSelectedDay(iso)}><strong>{Number(iso.slice(-2))}</strong>{tasks.filter(t=>t.due===iso).slice(0,2).map(t=><span key={t.id}>{t.title}</span>)}</button> : <span key={'blank'+i}/>) }
+    </div><div className="agenda"><h3>Obveze · {selectedDay}</h3>{rows.map(t=><TaskLine key={t.id} task={t} toggleTask={toggleTask} openTaskModal={openTaskModal}/>)}{!rows.length&&<p className="empty">Nema obveza za ovaj dan.</p>}</div>
     </section>;
   }
 
-  function PriorityView({tasks,toggleTask,intro,introStep,markIntroElement}) {
-    return <section className="card-page"><h2>Zadaci visokog prioriteta</h2>{tasks.filter(t=>t.priority==='visoki'&&!t.done).map(t=><TaskLine key={t.id} task={t} toggleTask={toggleTask} />)}
-    {intro && introSteps[introStep]?.[1]==='priority' && <button className="marked-action" onClick={()=>markIntroElement('priority')}>Označeni zadatak</button>}
+  function PriorityView({tasks,toggleTask,openTaskModal}) {
+    return <section className="card-page"><h2>Zadaci visokog prioriteta</h2>{tasks.filter(t=>t.priority==='visoki'&&!t.done).map(t=><TaskLine key={t.id} task={t} toggleTask={toggleTask} openTaskModal={openTaskModal}/>)}
     </section>;
   }
 
   function DeadlinesView({tasks,openTaskModal,intro,introStep,markIntroElement}) {
     return <section className="card-page"><h2>Nadolazeći zadaci</h2>{tasks.filter(t=>t.due>=TODAY&&t.due<= '2027-01-18').sort((a,b)=>a.due.localeCompare(b.due)).map(t=><div className="deadline-line" key={t.id}><time>{t.due}</time><button onClick={()=>openTaskModal(t)}>{t.title}</button></div>)}
-    {intro && introSteps[introStep]?.[1]==='deadlines' && <button className="marked-action" onClick={()=>markIntroElement('deadlines')}>Označeni zadatak</button>}
     </section>;
   }
 
-  function StatisticsView({tasks,setNo,intro,introStep,markIntroElement}) {
-    const done=tasks.filter(t=>t.done).length;
-    return <section className="statistics-page"><div className="stat-card"><span>Izvršeno ovaj tjedan</span><strong>{done}</strong></div><div className="stat-card"><span>Napredak</span><strong>{tasks.length?Math.round(done/tasks.length*100):0}%</strong></div>
-    {intro && introSteps[introStep]?.[1]==='statistics' && <button className="marked-action" onClick={()=>markIntroElement('statistics')}>Označena karta</button>}
-    </section>;
+  function StatisticsView({tasks,toggleTask,openTaskModal,markIntroElement}) {
+    const [showDone,setShowDone]=useState(false);
+    const done=completedThisWeek(tasks);
+    return <section className="statistics-page"><button className="stat-card" aria-expanded={showDone} onClick={()=>{setShowDone(!showDone); if(!showDone) markIntroElement?.('statistics','done');}}><span>Izvršeno ovaj tjedan</span><strong>{done}</strong><small>{showDone?'Sakrij popis':'Prikaži izvršene zadatke'}</small></button><div className="stat-card"><span>Ukupni napredak</span><strong>{tasks.length?Math.round(tasks.filter(t=>t.done).length/tasks.length*100):0}%</strong></div>
+    {showDone&&<div className="stat-details">{tasks.filter(t=>t.done&&t.due>=TODAY&&t.due<='2027-01-17').map(t=><TaskLine key={t.id} task={t} toggleTask={toggleTask} openTaskModal={openTaskModal}/>)}</div>}</section>;
   }
 
   function TaskModal({modal,setModal,saveTask,deleteTask}) {
     const task=modal.task;
-    return <div className="modal-backdrop" onMouseDown={e=>e.target===e.currentTarget&&setModal(null)}><form className="modal" onSubmit={saveTask}>
-      <button type="button" className="modal-close" onClick={()=>setModal(null)}>×</button>
-      <span className="kicker">{task?'Uredi zadatak':'Novi zadatak'}</span><h2>{task?'Uredi obvezu':'Dodaj obvezu'}</h2>
-      <label>Naziv<input name="title" defaultValue={task?.title||''} required /></label>
+    const formRef=useRef(null);
+    useEffect(()=>{
+      const previous=document.activeElement;
+      formRef.current?.querySelector('input')?.focus();
+      return ()=>previous?.focus();
+    },[]);
+    function keyboard(event){
+      if(event.key==='Escape'){event.preventDefault();setModal(null);}
+      if(event.key==='Tab'){
+        const elements=[...formRef.current.querySelectorAll('button,input,select')].filter(el=>!el.disabled);
+        const first=elements[0],last=elements.at(-1);
+        if(event.shiftKey && document.activeElement===first){event.preventDefault();last.focus();}
+        else if(!event.shiftKey && document.activeElement===last){event.preventDefault();first.focus();}
+      }
+    }
+    return <div className="modal-backdrop" onMouseDown={e=>e.target===e.currentTarget&&setModal(null)}><form ref={formRef} role="dialog" aria-modal="true" aria-labelledby="task-modal-title" className="modal" onSubmit={saveTask} onKeyDown={keyboard}>
+      <button type="button" aria-label="Zatvori obrazac" className="modal-close" onClick={()=>setModal(null)}>×</button>
+      <span className="kicker">{task?'Uredi zadatak':'Novi zadatak'}</span><h2 id="task-modal-title">{task?'Uredi obvezu':'Dodaj obvezu'}</h2>
+      <label>Naziv<input name="title" defaultValue={task?.title||''} required pattern=".*\S.*" /></label>
       <div className="form-grid"><label>Kategorija<select name="category" defaultValue={task?.category||'Faks'}><option>Faks</option><option>Posao</option><option>Privatno</option></select></label>
       <label>Prioritet<select name="priority" defaultValue={task?.priority||'srednji'}><option>nizak</option><option>srednji</option><option>visoki</option></select></label>
       <label>Rok<input name="due" type="date" defaultValue={task?.due||TODAY} required /></label></div>
@@ -349,13 +342,12 @@ const sets = {
 
   function TaskResult({taskResult,next}) {
     return <main className="result-page"><section className="result-card"><span className={taskResult?.success?'success':'failure'}>{taskResult?.success?'USPJEŠNO':'NIJE USPJEŠNO'}</span><h1>{taskResult?.success?'Zadatak je završen':'Zadatak je prekinut'}</h1>
-      {taskResult?.row&&<div className="result-metrics"><div><span>Vrijeme</span><strong>{Number(taskResult.row.vrijeme_s).toFixed(1)} s</strong></div><div><span>Klikovi</span><strong>{taskResult.row.klikovi}</strong></div><div><span>Pogreške</span><strong>{taskResult.row.pogreske}</strong></div></div>}
       <button className="primary" onClick={next}>Nastavi</button>
     </section></main>;
   }
 
-  function SusWaiting({variant}) {
-    return <main className="result-page"><section className="result-card"><span className="kicker">SUS upitnik</span><h1>Upitnik je otvoren u zasebnoj kartici</h1><p>Isključivo odgovore dovršite u toj kartici. Nakon izvoza podataka vratite se na ovu stranicu.</p></section></main>;
+  function SusWaiting({variant,participant,setNo,position}) {
+    return <main className="result-page"><section className="result-card"><span className="kicker">SUS upitnik</span><h1>Vaš dojam o sučelju</h1><p>Ispunite upitnik u zasebnoj kartici, zatim se vratite ovdje. Ako se kartica nije otvorila, upotrijebite poveznicu.</p><a className="sus-open" href={`/sus.html?participant=${encodeURIComponent(participant)}&variant=${variant}&position=${position}&set=${setNo}`} target="sus">Otvori SUS upitnik ↗</a></section></main>;
   }
 
   function SusDone({next}) {
@@ -367,7 +359,8 @@ const sets = {
   }
 
   function NextScreen({position,continueNext}) {
-    return <main className="result-page"><section className="result-card"><span className="kicker">Završeno za trenutno sučelje</span><h1>Sučelje {position}</h1><button className="primary" onClick={continueNext}>Nastavi na sljedeće sučelje</button></section></main>;
+    const lastInterface=position===3;
+    return <main className="result-page"><section className="result-card"><span className="kicker">Sučelje {position} je dovršeno</span><h1>{lastInterface?'Završno rangiranje':`Slijedi sučelje ${position+1}`}</h1><button className="primary" onClick={continueNext}>{lastInterface?'Nastavi na završno rangiranje':`Nastavi na sučelje ${position+1}`}</button></section></main>;
   }
 
   function dashboardSvgImage(widgetIds) {
@@ -381,46 +374,20 @@ const sets = {
   function FinalScreen({placeInfo,participant,shots,rank,setRank,comment,setComment,saveRanking,rankingSaved,back}) {
     const labels=['Sučelje 1','Sučelje 2','Sučelje 3'];
     function setRankValue(index,value){setRank(old=>old.map((x,i)=>i===index?value:x));}
-    return <main className="final-page"><header><span>Istraživačka sesija</span><h1>Završni rangiranje</h1></header>
+    return <main className="final-page"><header><span>Istraživačka sesija</span><h1>Završno rangiranje</h1></header>
       <section className="ranking-grid">{[1,2,3].map((n,i)=>{
         const code=rank[i]?placeInfo.order[Number(rank[i])-1]:null;
         const widgets=code?(shots[code]?.widgets||(code==='F'?['calendar','statistics']:[])):null;
-        return <div className="rank-card" key={n}><h2>{n}. mjesto</h2>{widgets?<img className="dashboard-shot" src={dashboardSvgImage(widgets)} alt={`Dashboard ${labels[Number(rank[i])-1]}`} />:<div className="shot-placeholder">Odaberite sučelje za prikaz Dashboarda</div>}<select value={rank[i]} onChange={e=>setRankValue(i,e.target.value)}><option value="">Odaberi sučelje</option>{labels.map((label,j)=><option key={label} value={String(j+1)}>{label}</option>)}</select></div>;
+        return <div className="rank-card" key={n}><h2>{n}. mjesto</h2>{widgets?<img className="dashboard-shot" src={dashboardSvgImage(widgets)} alt={`Dashboard ${labels[Number(rank[i])-1]}`} />:<div className="shot-placeholder">Odaberite sučelje za prikaz Dashboarda</div>}<select aria-label={`Sučelje na ${n}. mjestu`} disabled={rankingSaved} value={rank[i]} onChange={e=>setRankValue(i,e.target.value)}><option value="">Odaberi sučelje</option>{labels.map((label,j)=><option key={label} value={String(j+1)}>{label}</option>)}</select></div>;
       })}</section>
-      <label className="comment">Komentar<textarea value={comment} onChange={e=>setComment(e.target.value)} /></label>
-      <div className="final-actions"><button className="secondary" onClick={back}>Povratak voditelju</button><button className="primary" onClick={saveRanking}>{rankingSaved?'Rangiranje spremljeno':'Spremi rangiranje'}</button></div>
+      <label className="comment">Komentar<textarea disabled={rankingSaved} value={comment} onChange={e=>setComment(e.target.value)} /></label>
+      <div className="final-actions"><button className="secondary" onClick={back}>Povratak voditelju</button><button className="primary" onClick={saveRanking} disabled={rankingSaved}>{rankingSaved?'Rangiranje spremljeno':'Spremi rangiranje'}</button></div>
     </main>;
   }
 
   const root=createRoot(document.getElementById('root'));
   root.render(<App />);
   if(import.meta.hot) import.meta.hot.dispose(()=>root.unmount());
-
-function makeTasks(setNo) {
-  const s = sets[setNo];
-  const taskNames = [
-    s.A, s.B,
-    'Učiniti pripremu za Faks', 'Pohraniti dokumente', 'Odgovoriti na poruku',
-    'Zakazati sastanak', 'Kupiti potrebne materijale', 'Pregledati bilješke',
-    'Vježbati prezentaciju', 'Pospremiti radni stol', 'Naručiti fotokopije',
-    'Rezervirati termin', 'Provjeriti obavijesti', 'Dostaviti potvrdu', 'Potvrditi prisustvo',
-  ];
-  const categories = ['Faks','Posao','Privatno'];
-  const priorities = ['nizak','srednji','visoki'];
-  return taskNames.map((title, i) => {
-    let due = i===0 ? '2027-01-12' : i===1 || i===2 || i===3 ? s.day :
-      `2027-01-${String(12 + (i % 6)).padStart(2,'0')}`;
-    if(i>3&&due===s.day){
-      const day=Number(due.slice(-2));
-      due=`2027-01-${String(day<17?day+1:day-1).padStart(2,'0')}`;
-    }
-    let category = i === 0 || i === 1 ? 'Faks' : categories[i % 3];
-    let priority = i <= 1 ? 'visoki' : priorities[i % 3];
-    if (i===2) priority='srednji';
-    if (i===3) priority='nizak';
-    return { id:i+1, title, category, priority, due, done:i>=2 && i<2+s.completed };
-  });
-}
 
 function readJson(key, fallback) {
   try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; }
@@ -495,13 +462,14 @@ function App() {
   const [susAnswers,setSusAnswers] = useState(null);
   const [startTime,setStartTime] = useState(0);
   const [startIso,setStartIso] = useState('');
-  const [clicks,setClicks] = useState(0);
-  const [errors,setErrors] = useState(0);
   const clicksRef=useRef(0);
   const errorsRef=useRef(0);
   const [remaining,setRemaining] = useState(0);
-  const [complexMoved,setComplexMoved] = useState(false);
-  const [complexAdded,setComplexAdded] = useState(false);
+  const visitedDay=useRef(false);
+  const usageSeen=useRef(new Set());
+  const activeRun=useRef(null);
+  const finishRef=useRef(null);
+  const [notice,setNotice]=useState('');
   const [complexAnswer,setComplexAnswer] = useState('');
   const [modal,setModal] = useState(null);
   const [selectedDay,setSelectedDay] = useState(TODAY);
@@ -511,39 +479,15 @@ function App() {
   const [rankingSaved,setRankingSaved] = useState(false);
   const [dashboardShots,setDashboardShots] = useState(readJson(`${STORAGE}-shots`, {}));
   const [syncError,setSyncError] = useState('');
-  const pendingSync = useRef(readJson(`${STORAGE}-pending-sync`, []));
-  const syncRunning = useRef(false);
-
-  const placeByParticipant = useMemo(() => readJson(`${STORAGE}-assignments`, {}), [screen]);
-
-  async function flushPendingSync() {
-    if (syncRunning.current) return;
-    syncRunning.current = true;
-    try {
-      while (pendingSync.current.length) {
-        const [item] = pendingSync.current;
-        try {
-          await requestServer(item.path,item.payload);
-          pendingSync.current = pendingSync.current.filter(pending => pending.id !== item.id);
-          saveJson(`${STORAGE}-pending-sync`,pendingSync.current);
-          setSyncError('');
-        } catch (error) {
-          console.error('Study data could not be synced:',error);
-          setSyncError(`Podaci se trenutačno ne mogu spremiti na poslužitelj. Ostali su sačuvani u ovom pregledniku i čekaju sinkronizaciju. (${error.message})`);
-          return;
-        }
-      }
-    } finally {
-      syncRunning.current = false;
-    }
-  }
-
-  function persistServer(path,payload) {
-    const item = { id:crypto.randomUUID(),path,payload };
-    pendingSync.current = [...pendingSync.current,item];
-    saveJson(`${STORAGE}-pending-sync`,pendingSync.current);
-    void flushPendingSync();
-  }
+  const syncQueue=useRef(null);
+  if(!syncQueue.current) syncQueue.current=new SyncQueue(
+    readJson(STORAGE+'-pending-sync',[]),
+    items=>saveJson(STORAGE+'-pending-sync',items),
+    requestServer,
+    error=>setSyncError(error ? 'Podaci su sačuvani u ovom pregledniku i čekaju sinkronizaciju. ('+error.message+')' : ''),
+  );
+  function flushPendingSync(){return syncQueue.current.flush();}
+  function persistServer(path,payload){void syncQueue.current.enqueue(path,payload);}
 
   useEffect(() => {
     const snapshot = {
@@ -567,12 +511,13 @@ function App() {
   }, []);
 
   function recordEvent(action, element='', error=false) {
+    const kind=activeRun.current?.kind || taskKind;
     const row = {
       event_id:crypto.randomUUID(),
       pid: participant,
       sucelje: variant,
       faza: screen,
-      zadatak: taskKind === 'simple' ? 'J' : taskKind === 'complex' ? 'S' : '',
+      zadatak: kind === 'simple' ? 'J' : kind === 'complex' ? 'S' : '',
       vrijeme_ms: taskActive ? Math.round(performance.now()-startTime) : '',
       akcija: action,
       element,
@@ -593,10 +538,20 @@ function App() {
     const timer = setInterval(() => {
       const elapsed = performance.now() - startTime;
       setRemaining(Math.max(0, limit - elapsed));
-      if (elapsed >= limit) finishTask(false, 'timeout');
+      if (elapsed >= limit) finishRef.current(false, 'timeout');
     }, 100);
     return () => clearInterval(timer);
   }, [taskActive, taskKind, startTime]);
+
+  useEffect(()=>{
+    const interrupted=()=>{
+      if(!activeRun.current || document.visibilityState!=='hidden') return;
+      activeRun.current.invalid='skrivena_kartica';
+      recordEvent('prekid','skrivena_kartica');
+    };
+    document.addEventListener('visibilitychange',interrupted);
+    return ()=>document.removeEventListener('visibilitychange',interrupted);
+  },[taskActive,taskKind,startTime]);
 
   useEffect(() => {
     if (screen === 'sus') {
@@ -637,6 +592,10 @@ function App() {
     try {
       const info = await getAssignment(code);
       setPlaceInfo(info);
+      setSessionValid(true);
+      setSessionNote('');
+      setTasks([]);
+      setWarmStep(1);
       setScreen('demographics');
     } catch (error) {
       setSyncError(`Nije moguće dodijeliti ispitanika: ${error.message}`);
@@ -647,12 +606,21 @@ function App() {
     const code = participant.trim();
     if (!/^P(0[1-9]|1[0-2])$/.test(code)) { alert('Unesite šifru ispitanika u formatu P01–P12.'); return; }
     try {
+      await flushPendingSync();
+      if(syncQueue.current.items.length) {setSyncError('Prije nastavka pričekajte sinkronizaciju spremljenih rezultata.');return;}
       const study = await requestServer(`/api/study?pid=${encodeURIComponent(code)}`);
       if (study.ranking) {
         setSyncError('Ova sesija je već dovršena. Za novog ispitanika unesite sljedeću šifru.');
         return;
       }
+      if(study.tasks.some(row=>row.protokol!==PROTOCOL) && (study.tasks.length<6 || study.sus.length<3)){
+        setSyncError('Ova sesija započela je starijom verzijom protokola. Voditelj je treba dovršiti izvornom verzijom aplikacije; nova i stara mjerenja ne smiju se pomiješati. Postojeći podaci su sačuvani.');
+        return;
+      }
       const info = study.assignment;
+      const interrupted=(study.events||[]).some(event=>event.akcija==='start' && !study.tasks.some(row=>row.sucelje===event.sucelje && row.slozenost===event.element));
+      setSessionValid(!interrupted && !study.tasks.some(row=>String(row.valjano)==='0'));
+      setSessionNote(interrupted?'ponovljeno_nakon_prekida':'');
       const assignments = readJson(`${STORAGE}-assignments`,{});
       saveJson(`${STORAGE}-assignments`,{...assignments,[code]:{...info,order:info.order}});
       setPlaceInfo({...info,order:info.order});
@@ -681,6 +649,7 @@ function App() {
           susScore:Number(row.susScore),
         })),
       ];
+      setDashboardShots(Object.fromEntries(study.tasks.map(row=>[row.sucelje,{widgets:row.widgeti.split('+')}] )));
       setTaskRows(allTasks);
       saveJson(`${STORAGE}-rows`,allTasks);
       setSusRows(allSus);
@@ -692,10 +661,6 @@ function App() {
         setScreen('demographics');
         return;
       }
-      if (!allTasks.some(row=>row.pid===code)) {
-        setScreen('warmup');
-        return;
-      }
       for (let index=0;index<info.order.length;index++) {
         const ui=info.order[index];
         const variantTasks=study.tasks.filter(row=>row.sucelje===ui);
@@ -704,11 +669,20 @@ function App() {
         const hasSus=study.sus.some(row=>row.variant===ui);
         const widgetList=simple?.widgeti ? simple.widgeti.split('+') : null;
         if (!simple) {
-          prepareVariant(info,index,'intro');
+          const saved=(study.events||[]).filter(event=>event.sucelje===ui && event.akcija==='widget_odabir').at(-1);
+          let adaptation=null;
+          try {adaptation=saved ? JSON.parse(saved.element) : null;} catch {}
+          if(adaptation?.protocol===PROTOCOL && adaptation.widgets?.length===2){
+            prepareVariant(info,index,'simple',adaptation.widgets);
+            setVisitCounts(adaptation.counts);
+          } else if(index===0 && !study.tasks.length) {
+            setTasks([]);setWarmStep(1);setScreen('warmup');
+          } else prepareVariant(info,index,'intro');
           return;
         }
         if (!complex) {
           prepareVariant(info,index,'complex',widgetList);
+          setVisitCounts(simple.koristenje ? JSON.parse(simple.koristenje) : emptyCounts());
           return;
         }
         if (!hasSus) {
@@ -731,6 +705,7 @@ function App() {
   }
 
   function resetExperiment() {
+    if(syncQueue.current.items.length) {setSyncError('Nije moguće očistiti lokalne podatke dok traje sinkronizacija.');return;}
     localStorage.removeItem(`${STORAGE}-session`);
     localStorage.removeItem(`${STORAGE}-assignments`);
     localStorage.removeItem(`${STORAGE}-shuffle`);
@@ -771,68 +746,72 @@ function App() {
     setView('dashboard');
     setIntroStep(0);
     setVisitCounts({calendar:0,priority:0,deadlines:0,statistics:0});
-    setWidgets(widgetOverride ?? (variantCode === 'F' ? ['calendar','statistics'] : []));
+    setWidgets(widgetOverride ?? ['calendar','statistics']);
+    usageSeen.current=new Set();
+    activeRun.current=null;
+    setSelectedDay(TODAY);
+    setModal(null);
+    setFilter({category:'Sve',priority:'Sve',sort:'Rok'});
+    setNotice('');
     setCustomChoice(['calendar','statistics']);
-    setTaskKind(null);
     setTaskActive(false);
     setTaskResult(null);
-    setTaskKind(targetScreen==='complex'?'complex':null);
+    setTaskKind(targetScreen==='complex'?'complex':targetScreen==='simple'?'simple':null);
     setScreen(targetScreen);
+    const adaptation=readJson(`${STORAGE}-adapt-${participant}-${variantCode}`,null);
+    if(targetScreen!=='intro' && adaptation) setVisitCounts(adaptation.counts);
   }
 
   function enterVariant(index) {
     prepareVariant(placeInfo,index);
   }
 
-  function completeIntroAction() {
-    setVisitCounts(old => ({...old}));
-    setIntroStep(old => {
-      const next = old + 1;
-      if (next >= introSteps.length) {
-        if(variant==='F'){
-          setWidgets(['calendar','statistics']);
-          setView('dashboard');
-          setScreen('simple');
-        }else setScreen('adapt');
-      }
-      return next;
-    });
+  function allowedInteraction() {
+    if (screen==='intro') return true;
+    const run=activeRun.current;
+    if (!run) return false;
+    if (performance.now()-run.start >= taskLimit(run.kind)) { finishRef.current(false,'timeout'); return false; }
+    return true;
   }
 
   function openNav(viewName) {
-    if (taskActive) {
-      const allowed = taskKind === 'simple'
-        ? ['dashboard','priority','tasks']
-        : ['dashboard','calendar','tasks'];
-      if (!allowed.includes(viewName)) addError();
-    }
+    if (!allowedInteraction()) return;
     setView(viewName);
-    recordEvent('otvori_pogled',viewName,taskActive && !(['dashboard','priority','tasks'].includes(viewName) && taskKind==='simple') && !(['dashboard','calendar','tasks'].includes(viewName) && taskKind==='complex'));
-    if (variant === 'A' && screen === 'intro') {
-      const key = viewName === 'priority' ? 'priority' : viewName === 'calendar' ? 'calendar' : viewName === 'deadlines' ? 'deadlines' : viewName === 'statistics' ? 'statistics' : null;
-      if (key) setVisitCounts(old => ({...old,[key]:old[key]+1}));
-    }
+    recordEvent('otvori_pogled',viewName);
   }
 
   function onAppClickCapture(event) {
-    if (taskActive && !event.target.closest('[data-no-click-count]')) {
-      clicksRef.current+=1;
-      setClicks(clicksRef.current);
-      recordEvent('klik',event.target.closest('button')?.innerText || event.target.tagName);
-    }
+    if (!activeRun.current || !allowedInteraction()) return;
+    const target=event.target.closest('button,input,select,textarea,a');
+    if (!target || target.disabled || target.closest('[data-no-click-count]')) return;
+    clicksRef.current+=1;
+    recordEvent('klik',target.getAttribute('aria-label') || target.textContent || target.name || target.tagName);
   }
 
-  function addError() {
-    if (taskActive) {
+  function actionEvent(action,element,error=false) {
+    if (error && activeRun.current) {
       errorsRef.current+=1;
-      setErrors(errorsRef.current);
-      recordEvent('klik','pogrešna_radnja',true);
+      setNotice('Radnja ne odgovara uputama zadatka. Provjerite unesene podatke.');
     }
+    recordEvent(action,element,error);
   }
 
-  function markIntroElement(kind) {
-    const expected = introSteps[introStep]?.[1];
-    if (kind === expected) completeIntroAction();
+  function markIntroElement(kind,entity) {
+    if (screen!=='intro') return;
+    setVisitCounts(recordUsage(visitCounts,usageSeen.current,kind,entity));
+    const expected=introduction(sets[setNo])[introStep];
+    recordEvent('koristenje',kind+':'+entity);
+    if (expected?.[0]!==kind || expected[1]!==entity) return;
+    if (introStep===7) { setModal(null); setScreen('adapt'); }
+    else setIntroStep(introStep+1);
+  }
+
+  function selectDay(day) {
+    if (!allowedInteraction()) return;
+    setSelectedDay(day);
+    if (activeRun.current && day===sets[setNo].day) visitedDay.current=true;
+    markIntroElement('calendar',day);
+    recordEvent('pregled_datuma',day);
   }
 
   function finishAdaptation(choice) {
@@ -840,52 +819,66 @@ function App() {
     if (variant === 'C') {
       setWidgets([...choice]);
     } else if (variant === 'A') {
-      const sorted = [['calendar','Kalendar'],['priority','Visoki prioritet'],['deadlines','Rokovi'],['statistics','Statistika']]
-        .sort((a,b) => visitCounts[b[0]] - visitCounts[a[0]]);
-      selectedWidgets=sorted.slice(0,2).map(x=>x[0]);
+      selectedWidgets=selectWidgets(visitCounts);
       setWidgets(selectedWidgets);
     } else {
       setWidgets(['calendar','statistics']);
       selectedWidgets=['calendar','statistics'];
     }
-    if(variant!=='F') recordEvent('widget_odabir',selectedWidgets.join('+'));
+    recordEvent('widget_odabir',JSON.stringify({widgets:selectedWidgets,counts:visitCounts,protocol:PROTOCOL}));
+    saveJson(`${STORAGE}-adapt-${participant}-${variant}`,{widgets:selectedWidgets,counts:visitCounts});
+    setTasks(makeTasks(setNo));
+    setModal(null);
+    setSelectedDay(TODAY);
     setView('dashboard');
     setScreen('simple');
   }
 
   function startTask(kind) {
-    if (taskActive) return;
+    if (activeRun.current) return;
+    activeRun.current={start:performance.now(),kind};
+    setTasks(makeTasks(setNo));
+    setView('dashboard');
+    setSelectedDay(TODAY);
+    setFilter({category:'Sve',priority:'Sve',sort:'Rok'});
+    setModal(null);
+    setNotice('');
+    visitedDay.current=false;
     setTaskKind(kind);
     setTaskActive(true);
     setTaskResult(null);
-    setStartTime(performance.now());
+    setStartTime(activeRun.current.start);
     setStartIso(new Date().toISOString());
     clicksRef.current=0;
     errorsRef.current=0;
-    setClicks(0);
-    setErrors(0);
     setRemaining(kind === 'simple' ? 30000 : 180000);
-    setComplexMoved(false);
-    setComplexAdded(false);
+
     setComplexAnswer('');
     recordEvent('start',kind === 'simple' ? 'J' : 'S');
   }
 
   function finishTask(success, reason='') {
-    if (!taskActive) return;
-    const elapsed = Math.max(0,performance.now() - startTime);
-    const limit = taskKind === 'simple' ? 30000 : 180000;
+    if (!activeRun.current) return;
+    const interruption=activeRun.current.invalid || sessionNote;
+    const measurement=finalizeMeasurement(activeRun.current,performance.now(),success);
+    if(!measurement) return;
+    success=measurement.success;
+    if(measurement.timeout) reason='timeout';
+    activeRun.current=null;
+    setModal(null);
     const endedAt = new Date().toISOString();
     const row = {
       pid:participant, place:placeInfo.place, order:placeInfo.order.join(''),
       position:variantIndex+1, sucelje:variant, set:setNo,
       slozenost:taskKind==='simple'?'J':'S', start:startIso, kraj:endedAt,
-      vrijeme_s:Number(((success ? elapsed : limit)/1000).toFixed(3)),
+      vrijeme_s:measurement.recordedSeconds,
       klikovi:clicksRef.current, pogreske:errorsRef.current, uspjeh:success?1:0, isteklo:reason==='timeout'?1:0,
       odgovor:taskKind==='complex'?complexAnswer:'',
-      tocan_odgovor:taskKind==='complex'?tasks.filter(t=>t.done).length:'',
+      tocan_odgovor:taskKind==='complex'?completedThisWeek(makeTasks(setNo)):'',
+      protokol:PROTOCOL, koristenje:JSON.stringify(visitCounts),
+      stvarno_trajanje_s:measurement.actualSeconds,
       widgeti:(variant==='F'?['calendar','statistics']:widgets).join('+'),
-      valjano:sessionValid?1:0, napomena:reason || '',
+      valjano:sessionValid && !interruption?1:0, napomena:[reason,interruption].filter(Boolean).join(';'),
     };
     setTaskActive(false);
     setTaskResult({success,reason,row});
@@ -899,75 +892,74 @@ function App() {
     setScreen(taskKind === 'simple' ? 'afterSimple' : 'afterComplex');
   }
 
+  finishRef.current=finishTask;
+
   function toggleTask(id) {
-    const s = sets[setNo];
-    const task = tasks.find(t=>t.id===id);
-    if (taskActive && taskKind === 'simple') {
-      if (task.title !== s.A) addError();
-      recordEvent('oznaci_izvrsen',task.title,task.title!==s.A);
-      setTasks(old=>old.map(t=>t.id===id ? {...t,done:!t.done}:t));
-      if (task.title === s.A) {
-        setTimeout(()=>finishTask(true), 50);
-      }
-    } else {
-      setTasks(old=>old.map(t=>t.id===id ? {...t,done:!t.done}:t));
-    }
+    if (!allowedInteraction()) return;
+    const task=tasks.find(t=>t.id===id);
+    const baseline=makeTasks(setNo);
+    const original=baseline.find(t=>t.id===id);
+    const target=isSimpleTarget(task,baseline);
+    const correction=original && !task.done===original.done;
+    const wrong=taskActive && !correction && (taskKind!=='simple' || !target);
+    actionEvent('oznaci_izvrsen',task.title,wrong);
+    setTasks(old=>old.map(t=>t.id===id?{...t,done:!t.done}:t));
+    if (!task.done && task.priority==='visoki') markIntroElement('priority',id);
+    if (taskActive && taskKind==='simple' && target) finishTask(true);
   }
 
   function openTaskModal(task=null) {
+    if (!allowedInteraction()) return;
     setModal({task});
+    if(task) markIntroElement('deadlines',task.id);
+    recordEvent('detalji',task?.id || 'novi');
   }
 
   function saveTask(event) {
     event.preventDefault();
-    const data = Object.fromEntries(new FormData(event.currentTarget));
-    const s = sets[setNo];
-    const task = modal.task;
-    if (task) {
-      const changed = {...task,...data};
-      if (taskActive && taskKind === 'complex') {
-        if (task.title === s.B) {
-          if (changed.due === '2027-01-18' && changed.priority === 'visoki' && changed.category===task.category && changed.title===task.title) setComplexMoved(true);
-          else addError();
-        } else addError();
-      }
-      setTasks(old=>old.map(t=>t.id===task.id ? changed:t));
-      recordEvent('spremi',task.title,taskActive && taskKind==='complex' && task.title!==s.B);
-    } else {
-      if (taskActive && taskKind === 'complex') {
-        if (data.title === s.C && data.category === 'Faks' && data.priority === 'visoki' && data.due === '2027-01-18') setComplexAdded(true);
-        else addError();
-      }
-      setTasks(old=>[...old,{id:Date.now(),...data,done:false}]);
-      recordEvent('spremi',data.title,taskActive && taskKind==='complex' && data.title!==s.C);
-    }
+    if (!allowedInteraction()) return;
+    const data=Object.fromEntries(new FormData(event.currentTarget));
+    data.title=data.title.trim();
+    if(!data.title) return;
+    const task=modal.task, s=sets[setNo];
+    const correct=task ? task.id===2 && data.title===s.B && data.category==='Faks' && data.priority==='visoki' && data.due==='2027-01-18'
+      : data.title===s.C && data.category==='Faks' && data.priority==='visoki' && data.due==='2027-01-18' && !tasks.some(t=>t.title===s.C);
+    const fields=['title','category','priority','due'];
+    const original=task && makeTasks(setNo).find(t=>t.id===task.id);
+    const unchanged=task && fields.every(key=>data[key]===task[key]);
+    const correction=original && fields.every(key=>data[key]===original[key]);
+    actionEvent('spremi',data.title,taskActive && !unchanged && !correction && (taskKind!=='complex' || !correct));
+    setTasks(old=>task?old.map(t=>t.id===task.id?{...t,...data}:t):[...old,{id:crypto.randomUUID(),...data,done:false}]);
+    if(!taskActive || correct) setNotice(task?'Promjene su spremljene.':'Zadatak je dodan.');
     setModal(null);
   }
 
   function deleteTask(id) {
+    if (!allowedInteraction()) return;
     const task=tasks.find(t=>t.id===id);
-    if (taskActive && taskKind === 'complex') addError();
-    recordEvent('obrisi',task?.title || id,taskActive && taskKind==='complex');
+    const required=taskKind==='complex' && task?.title===sets[setNo].C && task.category==='Faks' && task.priority==='visoki' && task.due==='2027-01-18';
+    const original=makeTasks(setNo).some(t=>t.id===id);
+    actionEvent('obrisi',task?.title || id,taskActive && (original || required));
     setTasks(old=>old.filter(t=>t.id!==id));
+    if(!taskActive) setNotice('Zadatak je obrisan.');
   }
 
   function submitComplexAnswer(event) {
     event.preventDefault();
-    if (!taskActive) return;
-    const s = sets[setNo];
-    const count = tasks.filter(t=>t.done&&t.due>='2027-01-11'&&t.due<='2027-01-17').length;
-    const correct = count === Number(complexAnswer);
-    recordEvent('odgovor',complexAnswer,!correct);
-    if (!complexMoved || !complexAdded) addError();
-    if (!correct) addError();
-    if (complexMoved && complexAdded && correct) finishTask(true);
+    if (!allowedInteraction()) return;
+    const correct=complexComplete(tasks,makeTasks(setNo),sets[setNo],visitedDay.current,complexAnswer);
+    actionEvent('odgovor',complexAnswer,!correct);
+    if (correct) finishTask(true);
+    else setNotice('Provjerite sva četiri koraka u uputama i ponovno potvrdite odgovor.');
   }
 
-  function openSus() {
+  async function openSus() {
+    await flushPendingSync();
+    if(syncQueue.current.items.length){setSyncError('Prije upitnika pričekajte sinkronizaciju mjerenja.');return;}
     saveJson(`${STORAGE}-sus-context`, {participant,variant,place:placeInfo.place,set:setNo});
     localStorage.removeItem(`${STORAGE}-current-sus`);
     setScreen('sus');
-    window.open(`/sus.html?participant=${encodeURIComponent(participant)}&variant=${encodeURIComponent(variant)}&position=${variantIndex+1}&set=${setNo}`,'sus','noopener');
+    window.open(`/sus.html?participant=${encodeURIComponent(participant)}&variant=${encodeURIComponent(variant)}&position=${variantIndex+1}&set=${setNo}`,'sus');
   }
 
   function continueAfterSus() {
@@ -990,8 +982,8 @@ function App() {
   }
 
   function exportTaskCsv() {
-    const header=['pid','mjesto','redoslijed','pozicija','sucelje','set','slozenost','start','kraj','vrijeme_s','klikovi','pogreske','uspjeh','isteklo','odgovor','tocan_odgovor','widgeti','valjano','napomena'];
-    const rows=[header,...taskRows.map(r=>header.map(key=>r[key]??''))];
+    const header=['pid','mjesto','redoslijed','pozicija','sucelje','set','slozenost','start','kraj','vrijeme_s','klikovi','pogreske','uspjeh','isteklo','odgovor','tocan_odgovor','widgeti','valjano','napomena','protokol','koristenje','stvarno_trajanje_s'];
+    const rows=[header,...taskRows.map(r=>header.map(key=>(key==='mjesto'?r.place:key==='redoslijed'?r.order:key==='pozicija'?r.position:r[key])??''))];
     downloadCsv('zadaci_long.csv',rows);
   }
 
@@ -1012,13 +1004,15 @@ function App() {
     for (const variantCode of ids) columns.push(`rang_${variantCode}`);
     for (const variantCode of ids) columns.push(`set_${variantCode}`,`widgeti_${variantCode}`);
     columns.push('lnt_poz1','lnt_poz2','lnt_poz3','komentar','valjano');
+    for (const ui of ids) for (const kind of ['J','S']) columns.push(`isteklo_${ui}_${kind}`,`valjano_${ui}_${kind}`);
+    for (const ui of ids) columns.push(`protokol_${ui}`);
     return columns;
   }
 
   function exportParticipantsWide() {
     const header=getWideHeader();
     const assignments=readJson(`${STORAGE}-assignments`,{});
-    const participants=Object.keys(assignments).filter(pid=>rankingRows.some(r=>r.pid===pid));
+    const participants=Object.keys(assignments);
     const rows=[header];
     for (const pid of participants) {
       const assignment=assignments[pid];
@@ -1026,7 +1020,7 @@ function App() {
       const participantTasks=taskRows.filter(r=>r.pid===pid);
       const participantSus=susRows.filter(r=>r.participant===pid);
       const ranking=rankingRows.find(r=>r.pid===pid);
-      const values={pid,mjesto:assignment.place,redoslijed:assignment.order.join(''),dob:demo.dob,spol:demo.spol,iskustvo:demo.iskustvo,svakodnevno:demo.svakodnevno,komentar:ranking?.comment||'',valjano:ranking?.valid===false?0:1};
+      const values={pid,mjesto:assignment.place,redoslijed:assignment.order.join(''),dob:demo.dob,spol:demo.spol,iskustvo:demo.iskustvo,svakodnevno:demo.svakodnevno,komentar:ranking?.comment||'',valjano:ranking?ranking.valid===false?0:1:''};
       const variantForPosition=assignment.order;
       for (const variantCode of ['F','C','A']) {
         const rowsForUi=participantTasks.filter(r=>r.sucelje===variantCode);
@@ -1038,6 +1032,8 @@ function App() {
           values[`klik_${variantCode}_${complexity}`]=task?.klikovi??'';
           values[`pog_${variantCode}_${complexity}`]=task?.pogreske??'';
           values[`usp_${variantCode}_${complexity}`]=task?.uspjeh??'';
+          values[`isteklo_${variantCode}_${complexity}`]=task?.isteklo??'';
+          values[`valjano_${variantCode}_${complexity}`]=task?.valjano??'';
         }
         const sus=participantSus.find(r=>r.variant===variantCode);
         values[`sus_${variantCode}`]=sus?.susScore??'';
@@ -1047,6 +1043,7 @@ function App() {
         const row=rowsForUi[0];
         values[`set_${variantCode}`]=row?.set??'';
         values[`widgeti_${variantCode}`]=row?.widgeti??'';
+        values[`protokol_${variantCode}`]=row?.protokol??'';
       }
       for(let pos=1;pos<=3;pos++){
         const ui=variantForPosition[pos-1];
@@ -1106,6 +1103,7 @@ function App() {
   }
 
   function saveRanking() {
+    if(rankingSaved) return;
     if(rank.some(value=>!value)||new Set(rank).size!==3){alert('Rangirajte svako sučelje jednom.');return;}
     const participantTaskRows=taskRows.filter(row=>row.pid===participant);
     const participantSusRows=susRows.filter(row=>row.participant===participant);
@@ -1113,7 +1111,7 @@ function App() {
       alert('Za završetak sesije potrebno je spremiti svih 6 zadataka i sva 3 SUS upitnika.');
       return;
     }
-    const row={pid:participant,place:placeInfo.place,rank:[...rank],comment,valid:sessionValid};
+    const row={pid:participant,place:placeInfo.place,rank:[...rank],comment,valid:sessionValid && participantTaskRows.every(row=>String(row.valjano)!=='0')};
     setRankingRows(old=>{
       const next=[...old.filter(r=>r.pid!==participant),row];
       saveJson(`${STORAGE}-rankings`,next);
@@ -1129,6 +1127,7 @@ function App() {
 
   return (
     <div className="app" onClickCapture={onAppClickCapture}>
+      {notice && ['intro','simple','complex'].includes(screen) && <div className="feedback" role="status">{notice}<button data-no-click-count onClick={()=>setNotice('')} aria-label="Zatvori obavijest">×</button></div>}
       {syncError && <div role="alert" style={{position:'fixed',zIndex:1000,top:12,left:'50%',transform:'translateX(-50%)',maxWidth:'min(700px, 92vw)',padding:'12px 16px',borderRadius:10,background:'#fff1f0',color:'#9b1c1c',boxShadow:'0 4px 20px #0002'}}>{syncError}</div>}
       {screen === 'landing' && <Landing participant={participant} setParticipant={setParticipant} consent={consent} setConsent={setConsent} begin={begin} resume={resume} reset={resetExperiment} openAdmin={()=>setScreen('admin')} />}
       {screen === 'admin' && <AdminPanel participantCount={Object.keys(readJson(`${STORAGE}-assignments`,{})).length} exports={[exportParticipantsWide,exportTaskCsv,exportSusCsv,exportEventsCsv,exportBackup,exportTrialData]} back={()=>setScreen('landing')} />}
@@ -1140,20 +1139,20 @@ function App() {
       }} />}
       {screen === 'warmupReady' && <WarmupReady tasks={tasks} setTasks={setTasks} warmStep={warmStep} setWarmStep={setWarmStep} finish={()=>{setWarmStep(1);enterVariant(0);}} />}
       {screen === 'intro' && <ExperimentLayout variant={variant} setView={openNav} view={view} tasks={tasks} setTasks={setTasks} participant={participant} placeInfo={placeInfo}
-        intro introStep={introStep} visitCounts={visitCounts} markIntroElement={markIntroElement} openTaskModal={openTaskModal} toggleTask={toggleTask}
-        selectedDay={selectedDay} setSelectedDay={setSelectedDay} filter={filter} setFilter={setFilter} setNo={setNo} variantIndex={variantIndex} />}
+        deleteTask={deleteTask} intro introStep={introStep} visitCounts={visitCounts} markIntroElement={markIntroElement} openTaskModal={openTaskModal} toggleTask={toggleTask}
+        selectedDay={selectedDay} setSelectedDay={selectDay} filter={filter} setFilter={setFilter} setNo={setNo} variantIndex={variantIndex} />}
       {screen === 'adapt' && <AdaptScreen variant={variant} counts={visitCounts} customChoice={customChoice} setCustomChoice={setCustomChoice} finish={finishAdaptation} />}
       {screen === 'simple' && <ExperimentLayout variant={variant} setView={openNav} view={view} tasks={tasks} setTasks={setTasks} participant={participant} placeInfo={placeInfo}
-        taskKind="simple" taskActive={taskActive} taskResult={taskResult} remaining={remaining} startTask={startTask} toggleTask={toggleTask}
-        selectedDay={selectedDay} setSelectedDay={setSelectedDay} openTaskModal={openTaskModal} filter={filter} setFilter={setFilter} setNo={setNo} variantIndex={variantIndex}
+        deleteTask={deleteTask} taskKind="simple" taskActive={taskActive} taskResult={taskResult} remaining={remaining} startTask={startTask} toggleTask={toggleTask}
+        selectedDay={selectedDay} setSelectedDay={selectDay} openTaskModal={openTaskModal} filter={filter} setFilter={setFilter} setNo={setNo} variantIndex={variantIndex}
         widgets={variant==='F'?['calendar','statistics']:widgets} finishTask={finishTask} />}
-      {screen === 'afterSimple' && <TaskResult taskResult={taskResult} next={()=>setScreen('complex')} />}
+      {screen === 'afterSimple' && <TaskResult taskResult={taskResult} next={()=>{setTasks(makeTasks(setNo));setView('dashboard');setSelectedDay(TODAY);setFilter({category:'Sve',priority:'Sve',sort:'Rok'});setNotice('');setScreen('complex');}} />}
       {screen === 'complex' && <ExperimentLayout variant={variant} setView={openNav} view={view} tasks={tasks} setTasks={setTasks} participant={participant} placeInfo={placeInfo}
         taskKind="complex" taskActive={taskActive} taskResult={taskResult} remaining={remaining} startTask={startTask} toggleTask={toggleTask}
-        selectedDay={selectedDay} setSelectedDay={setSelectedDay} openTaskModal={openTaskModal} deleteTask={deleteTask} filter={filter} setFilter={setFilter} setNo={setNo} variantIndex={variantIndex}
+        selectedDay={selectedDay} setSelectedDay={selectDay} openTaskModal={openTaskModal} deleteTask={deleteTask} filter={filter} setFilter={setFilter} setNo={setNo} variantIndex={variantIndex}
         widgets={variant==='F'?['calendar','statistics']:widgets} complexAnswer={complexAnswer} setComplexAnswer={setComplexAnswer} submitComplexAnswer={submitComplexAnswer} finishTask={finishTask} />}
       {screen === 'afterComplex' && <TaskResult taskResult={taskResult} next={openSus} />}
-      {screen === 'sus' && <SusWaiting variant={variant} />}
+      {screen === 'sus' && <SusWaiting variant={variant} participant={participant} setNo={setNo} position={variantIndex+1} />}
       {screen === 'afterSus' && <SusDone next={continueAfterSus} />}
       {screen === 'resumeSus' && <ResumeSus onContinue={openSus} />}
       {screen === 'next' && <NextScreen position={variantIndex+1} continueNext={()=>{ startNextStage(); nextVariant(); }} />}
